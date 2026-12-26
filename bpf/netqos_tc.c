@@ -3,6 +3,7 @@
 #include <bpf/bpf_helpers.h>
 
 #define NSEC_PER_SEC    1000000000ULL
+#define MAX_CAS_ATTEMPTS 4
 #define DROP_HORIZON_NS (2ULL * NSEC_PER_SEC) /* 2s 丢包上限，防 bufferbloat */
 
 struct qos_cfg {
@@ -27,6 +28,25 @@ struct {
     __type(key, __u32);
     __type(value, struct qos_state);
 } qos_state_map SEC(".maps");
+
+struct qos_stats {
+    __u64 cas_failed;   //超过循环上限的包的数量
+    __u64 horizon_drops;//超过等待时间的数量
+    __u64 tstamp_failed;//写入skb->tstamp失败的数量
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct qos_stats);
+} qos_stats_map SEC(".maps");   // 统计map
+
+static __always_inline struct qos_stats *get_cpu_stats(void)    //统一的写入统计map函数
+{
+    __u32 key = 0;
+    return bpf_map_lookup_elem(&qos_stats_map, &key);
+}
 
 SEC("tc")
 int tc_netqos_edt(struct __sk_buff *skb)
@@ -53,10 +73,15 @@ int tc_netqos_edt(struct __sk_buff *skb)
         } else {
             __u64 t_last = *(volatile __u64 *)&st->t_last;  // 读能发包的时刻
                 
-            for (int i = 0; i < 4; i++) {  // 循环处理数据包
+            int i;
+            for (i = 0; i < MAX_CAS_ATTEMPTS; i++) {  // 循环处理数据包
                 __u64 t_base = (now > t_last) ? now : t_last;  // now<时刻还不能发，now>时刻能发
-                if (t_base - now > DROP_HORIZON_NS)  // 等待发出的时间>2秒，直接丢弃（还没算上固定延迟）
+                if (t_base - now > DROP_HORIZON_NS) {  // 等待发出的时间>2秒，直接丢弃（还没算上固定延迟）
+                    struct qos_stats *stats = get_cpu_stats();
+                    if (stats)
+                        stats->horizon_drops++;
                     return TC_ACT_SHOT;
+                }
 
                 __u64 t_next = t_base + pkt_delay;  // 算下个包能放行的时刻 = 当前包放行的时刻 + 发送占用的延迟
                 //原子性查prev/&st->t_last的值
@@ -68,11 +93,21 @@ int tc_netqos_edt(struct __sk_buff *skb)
                 t_last = prev;  // 被别人抢先了，更新能发包的时刻，重新算
                 t_depart = t_base;  
             }   // 4 次都没抢到，沿用最后算出的 t_base，本包没记入map，可能导致总速率超过 rate 限制
+            if (i == MAX_CAS_ATTEMPTS) {
+                struct qos_stats *stats = get_cpu_stats();
+                if (stats)
+                    stats->cas_failed++;
+            }
         }
     }
 
     t_depart += extra_delay;  // 整体再加一段固定延迟，这才是最终的-最早发送时刻（EDT）
-    bpf_skb_set_tstamp(skb, t_depart, BPF_SKB_TSTAMP_DELIVERY_MONO);  // 把发包时刻EDT塞skb->tstamp字段里，修改标志位，等到 ens33的fq再检查
+    int ret = bpf_skb_set_tstamp(skb, t_depart, BPF_SKB_TSTAMP_DELIVERY_MONO);  // 把发包时刻EDT塞skb->tstamp字段里，修改标志位，等到 ens33的fq再检查
+    if (ret != 0) {
+        struct qos_stats *stats = get_cpu_stats();
+        if (stats)
+            stats->tstamp_failed++;
+    }
     return TC_ACT_OK;  // 放行
 }
 
