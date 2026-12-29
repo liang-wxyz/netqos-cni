@@ -1,6 +1,6 @@
 # EDT 限速与固定延迟
 
-[netqos_tc.c](../bpf/netqos_tc.c) 在宿主机 veth 的 TC ingress 处理 Pod 发出的包。程序先按速率为本包安排发送时刻，再统一加上固定延迟，得到最早发送时间（EDT，Earliest Departure Time）。
+[netqos_tcx.c](../bpf/netqos_tcx.c) 在宿主机 veth 的 TC ingress 处理 Pod 发出的包。程序先按速率为本包安排发送时刻，再统一加上固定延迟，得到最早发送时间（EDT，Earliest Departure Time）。
 
 eBPF 将 EDT 写入内核中这个包的 `skb->tstamp`，并设置时间戳类型，标明它是基于单调时钟的发送时间。TC 放行后，包继续经过宿主机网络栈。若时间戳保留到出口，`fq` 负责排队调度。实际发送可能晚于 EDT。
 
