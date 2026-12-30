@@ -85,6 +85,21 @@ func (m *Maps) DeleteConfig(ifindex uint32) error {
 	return nil
 }
 
+// DeleteInterface 仅用于解除挂载后的实例回收，比 DeleteConfig 多清理统计。
+// 删除部分成功时可重试，调用方在全部成功前保留该 ifindex 的归属记录。
+func (m *Maps) DeleteInterface(ifindex uint32) error {
+	if ifindex == 0 {
+		return errors.New("ifindex must be positive")
+	}
+	if err := m.DeleteConfig(ifindex); err != nil {
+		return err
+	}
+	if err := m.stats.Delete(ifindex); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		return fmt.Errorf("delete stats for ifindex %d: %w", ifindex, err)
+	}
+	return nil
+}
+
 // LookupState 查询时间表。首个限速包到达前可能还没有对应条目。
 func (m *Maps) LookupState(ifindex uint32) (State, error) {
 	var value bpf.NetqosQosState

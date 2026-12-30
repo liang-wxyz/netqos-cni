@@ -1,0 +1,18 @@
+{
+  "cniVersion": "1.0.0",
+  "name": "test-net",
+  "type": "netqos-cni",
+  "prevResult": {
+    "cniVersion": "1.0.0",
+    "interfaces": [
+      {"name": "cni0"},
+      {"name": "veth123", "mac": "02:00:00:00:00:01"},
+      {"name": "eth0", "mac": "02:00:00:00:00:02", "sandbox": "/run/netns/test-pod"}
+    ],
+    "ips": [
+      {"interface": 2, "address": "10.42.0.20/24", "gateway": "10.42.0.1"}
+    ],
+    "routes": [{"dst": "0.0.0.0/0", "gw": "10.42.0.1"}],
+    "dns": {"nameservers": ["10.43.0.10"], "search": ["default.svc.cluster.local"]}
+  }
+}
